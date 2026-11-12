@@ -1,5 +1,5 @@
 """Streamlit demo. Run with:  streamlit run app/app.py
-Owner: Member 2. Structure only: fill in the TODOs."""
+Owner: Member 2. Structure only
 import sys
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[1] / "src"))
