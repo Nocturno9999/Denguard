@@ -1,6 +1,5 @@
-"""Owner: Member 2 (Data preparation).
-Everyone imports these functions, so keep the names and return types below stable.
-Fill in each TODO yourself and be ready to explain every line in the presentation."""
+"""Owner: Member 2: Tarek Ben Slimen(Data preparation)."""
+
 from typing import Tuple
 import pandas as pd
 from sklearn.model_selection import train_test_split
