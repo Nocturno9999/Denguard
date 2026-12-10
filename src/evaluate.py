@@ -1,8 +1,3 @@
-```python
-"""Owner: Member 7 (Evaluation).
-Every modeler calls evaluate_model() so results are comparable.
-"""
-
 import sys
 from pathlib import Path
 
@@ -220,4 +215,4 @@ def plot_roc(results_or_models, X_test, y_test):
     plt.tight_layout()
 
     plt.show()
-```
+
