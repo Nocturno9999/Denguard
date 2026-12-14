@@ -1,0 +1,30 @@
+{
+  "Logistic Regression": {
+    "best_params": {
+      "C": 0.1873817422860383,
+      "class_weight": null,
+      "l1_ratio": 0.0
+    },
+    "cv_roc_auc": 0.6498
+  },
+  "KNN": {
+    "best_params": {
+      "n_neighbors": 5,
+      "p": 1,
+      "weights": "uniform",
+      "smote": "passthrough"
+    },
+    "cv_roc_auc": 0.6718
+  },
+  "Naive Bayes": {
+    "best_params": {
+      "priors": null,
+      "var_smoothing": 1e-12,
+      "power": "passthrough"
+    },
+    "cv_roc_auc": 0.6692
+  },
+  "selected_model": "KNN",
+  "screening_threshold": 0.41,
+  "target_recall": 0.9
+}
