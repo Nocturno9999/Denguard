@@ -15,6 +15,7 @@ import pandas as pd
 import streamlit as st
 
 from config import MODEL_DIR
+from screening_report import build_pdf_report
 
 DEFAULT_THRESHOLD = 0.50
 
@@ -39,27 +40,9 @@ FEATURE_ORDER = [
     "Total WBC count(/cumm)",
 ]
 
+LOW_SCORE_EXAMPLE = "Case B - Low Risk (Healthy CBC)"
+
 PRESETS = {
-    "Custom Patient Entry": {
-        "Gender": "Male",
-        "Age": 30,
-        "Hemoglobin(g/dl)": 14.6,
-        "Neutrophils(%)": 45,
-        "Lymphocytes(%)": 44,
-        "Monocytes(%)": 3,
-        "Eosinophils(%)": 3,
-        "RBC": 5,
-        "HCT(%)": 45.5,
-        "MCV(fl)": 89.7,
-        "MCH(pg)": 30.0,
-        "MCHC(g/dl)": 32.0,
-        "RDW-CV(%)": 13.8,
-        "Total Platelet Count(/cumm)": 167000,
-        "MPV(fl)": 9.6,
-        "PDW(%)": 15.3,
-        "PCT(%)": 0.14,
-        "Total WBC count(/cumm)": 5400,
-    },
     "Case A — High Risk (Low Platelets & WBC)": {
         "Gender": "Male",
         "Age": 21,
@@ -80,7 +63,7 @@ PRESETS = {
         "PCT(%)": 0.12,
         "Total WBC count(/cumm)": 4500,
     },
-    "Case B — Low Risk (Healthy CBC)": {
+    LOW_SCORE_EXAMPLE: {
         "Gender": "Female",
         "Age": 16,
         "Hemoglobin(g/dl)": 13.38,
@@ -417,12 +400,12 @@ HERO_HTML = """
     </svg>
     <div>
       <div class="hero-title">Dengue Hematology Bio-Screening</div>
-      <div class="hero-sub">AIT201 Clinical Decision Support &bull; Routine CBC Viral Risk Analyzer</div>
+      <div class="hero-sub">AIT201 Clinical Decision Support &bull; CBC-based dengue screening</div>
     </div>
   </div>
   <div class="hero-pill">
     <span class="live-dot"></span>
-    <span>Gradient Boosting Engine</span>
+    <span>Tuned AdaBoost Engine</span>
   </div>
 </div>
 """
@@ -443,8 +426,8 @@ FULLPAGE_SCAN_HTML = """
       <circle cx="30" cy="37" r="1.9" fill="#D6F1FA"/>
     </svg>
   </div>
-  <div class="fullscan-title">Scanning CBC Hematological Profile &amp; Viral Signature...</div>
-  <div class="fullscan-sub">Evaluating 18 blood markers with tuned AdaBoost</div>
+  <div class="fullscan-title">Analyzing CBC results...</div>
+  <div class="fullscan-sub">Analyzing 18 screening inputs with tuned AdaBoost</div>
 </div>
 """
 
@@ -483,274 +466,284 @@ def get_feature_importances(pipeline_obj, input_row: pd.DataFrame) -> pd.DataFra
     )
 
 
-def build_html_report(input_row: pd.DataFrame, risk_pct: float, threshold: float, is_positive: bool) -> str:
-    """Build a clean, printable HTML screening report for download."""
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    tier = "HIGH SCREENING RISK — REFER FOR CONFIRMATORY TESTING" if is_positive else "LOW SCREENING RISK — MONITOR"
-    advice = (
-        "Refer patient for confirmatory NS1 antigen, IgM/IgG serology, or RT-PCR testing."
-        if is_positive
-        else "Low immediate CBC risk. Continue clinical observation and repeat CBC if fever persists."
-    )
-    rows_html = "".join(
-        f"<tr><td style='padding:6px 10px;border-bottom:1px solid #E2EEF6;'>{col}</td>"
-        f"<td style='padding:6px 10px;border-bottom:1px solid #E2EEF6;font-weight:600;'>{input_row.iloc[0][col]}</td></tr>"
-        for col in FEATURE_ORDER
-    )
-    accent = "#E11D48" if is_positive else "#0F9D8A"
-    return f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Dengue Screening Report</title></head>
-<body style="font-family:Segoe UI,Arial,sans-serif;background:#F4FAFC;color:#0B2545;padding:28px;">
-<div style="max-width:740px;margin:auto;background:#FFFFFF;border:1px solid #B8D8EE;border-radius:12px;padding:24px;">
-  <h2 style="margin:0;color:#0B3B60;">Dengue Hematology Bio-Screening Report</h2>
-  <p style="color:#4A6B82;font-size:13px;">Generated: {timestamp} &bull; AIT201 Clinical Decision Support</p>
-  <div style="border-left:6px solid {accent};background:#F8FBFE;padding:14px 18px;border-radius:8px;margin:16px 0;">
-    <div style="font-size:12px;font-weight:700;color:{accent};">{tier}</div>
-    <div style="font-size:32px;font-weight:800;color:#0B3B60;margin:4px 0;">{risk_pct:.1f}% Risk</div>
-    <div style="font-size:14px;">Threshold Applied: {threshold*100:.0f}% &bull; <b>Plan:</b> {advice}</div>
-  </div>
-  <p style="font-size:12px;color:#64748B;"><i>Disclaimer: Screening support only. Does not replace confirmatory NS1/PCR testing or a licensed physician.</i></p>
-  <h3 style="color:#0B3B60;margin-top:20px;">Submitted CBC Parameters</h3>
-  <table style="width:100%;border-collapse:collapse;font-size:13px;">{rows_html}</table>
-</div></body></html>"""
+WHITE_CELL_FIELDS = (
+    ("Hemoglobin(g/dl)", "Hemoglobin (g/dL)", 5.0, 22.0, 0.1),
+    ("Total WBC count(/cumm)", "White blood cells (cells/µL)", 1000, 30000, 100),
+    ("Neutrophils(%)", "Neutrophils (%)", 0.0, 100.0, 0.1),
+    ("Lymphocytes(%)", "Lymphocytes (%)", 0.0, 100.0, 0.1),
+    ("Monocytes(%)", "Monocytes (%)", 0.0, 40.0, 0.1),
+    ("Eosinophils(%)", "Eosinophils (%)", 0.0, 40.0, 0.1),
+)
+RED_CELL_FIELDS = (
+    ("RBC", "Red blood cells (million cells/µL)", 1.0, 10.0, 0.01),
+    ("HCT(%)", "Hematocrit (%)", 15.0, 65.0, 0.1),
+    ("MCV(fl)", "Mean corpuscular volume (fL)", 50.0, 120.0, 0.1),
+    ("MCH(pg)", "Mean corpuscular hemoglobin (pg)", 15.0, 45.0, 0.1),
+    ("MCHC(g/dl)", "Mean corpuscular hemoglobin concentration (g/dL)", 20.0, 42.0, 0.1),
+    ("RDW-CV(%)", "Red cell distribution width (%)", 8.0, 30.0, 0.1),
+    ("Total Platelet Count(/cumm)", "Platelets (cells/µL)", 10000, 600000, 1000),
+    ("MPV(fl)", "Mean platelet volume (fL)", 4.0, 18.0, 0.1),
+    ("PDW(%)", "Platelet distribution width (%)", 5.0, 25.0, 0.1),
+    ("PCT(%)", "Plateletcrit (%)", 0.00001, 1.50, 0.01),
+)
+STEPS = (
+    "Patient details",
+    "Hemoglobin and white blood cells",
+    "Red cells and platelets",
+    "Review and screen",
+)
+MANUAL_ENTRY = "Manual entry"
+SCREENING_NOTICE = (
+    "CBC screening aid for clinician review. Clinical assessment and diagnostic testing "
+    "guide diagnosis. A low screening score cannot rule out dengue."
+)
 
 
-st.set_page_config(page_title="Dengue Bio-Screening", page_icon="🩺", layout="wide")
+def reset_case(preset: str = MANUAL_ENTRY) -> None:
+    st.session_state.case_preset = preset
+    st.session_state.draft = PRESETS[LOW_SCORE_EXAMPLE if preset == MANUAL_ENTRY else preset].copy()
+    st.session_state.threshold = DEFAULT_THRESHOLD
+    st.session_state.case_version = st.session_state.get("case_version", 0) + 1
+    st.session_state.step = 0
+    st.session_state.view = "form"
+    st.session_state.pop("screening", None)
+
+
+def render_numeric_fields(fields: tuple, draft: dict, key_prefix: str) -> dict:
+    columns = st.columns(2)
+    values = {}
+    for index, (key, label, minimum, maximum, increment) in enumerate(fields):
+        value = draft.get(key)
+        if value is not None:
+            value = type(minimum)(value)
+        with columns[index % len(columns)]:
+            values[key] = st.number_input(
+                label, min_value=minimum, max_value=maximum, value=value,
+                step=increment, format="%.5f" if key == "PCT(%)" else None,
+                key=f"{key_prefix}_{key}",
+            )
+    return values
+
+
+def case_rows(draft: dict, preset: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    patient = [
+        ("Patient name", draft.get("patient_name") or "Not provided"),
+        ("Case ID", draft.get("case_id") or "Not provided"),
+        ("Age (years)", str(draft["Age"])),
+        ("Sex", draft["Gender"]),
+    ]
+    if preset != MANUAL_ENTRY:
+        patient.insert(0, ("Entry type", "Demo case"))
+    elif all(draft[key] == PRESETS[LOW_SCORE_EXAMPLE][key] for key, *_ in WHITE_CELL_FIELDS + RED_CELL_FIELDS):
+        patient.insert(0, ("CBC source", "Sample values"))
+
+    cbc = [
+        (label, f"{draft[key]:,.5f}".rstrip("0").rstrip("."))
+        for key, label, *_ in WHITE_CELL_FIELDS + RED_CELL_FIELDS
+    ]
+    return patient, cbc
+
+
+def display_rows(rows: list[tuple[str, str]]) -> None:
+    st.dataframe(
+        pd.DataFrame(rows, columns=["Field", "Value"]), hide_index=True, width="stretch",
+    )
+
+
+def render_input_step(step: int, draft: dict) -> None:
+    if step == 0:
+        presets = [MANUAL_ENTRY, *PRESETS]
+        preset = st.selectbox(
+            "Case type", presets, index=presets.index(st.session_state.case_preset),
+            help="Manual entry starts with an editable low-score example.",
+        )
+        if preset != st.session_state.case_preset:
+            reset_case(preset)
+            draft = st.session_state.draft
+
+    key_prefix = f"case_{st.session_state.case_version}"
+    with st.form(f"{key_prefix}_step_{step}", border=False, enter_to_submit=False):
+        if step == 0:
+            identities = {}
+            if st.session_state.case_preset == MANUAL_ENTRY:
+                name, case_id = st.columns(2)
+                with name:
+                    identities["patient_name"] = st.text_input(
+                        "Patient name (optional)", value=draft.get("patient_name", ""),
+                        max_chars=100, key=f"{key_prefix}_name",
+                    ).strip()
+                with case_id:
+                    identities["case_id"] = st.text_input(
+                        "Case ID (optional)", value=draft.get("case_id", ""),
+                        max_chars=50, key=f"{key_prefix}_id",
+                    ).strip()
+            demographics = st.columns(2)
+            with demographics[0]:
+                age = st.number_input(
+                    "Age (years)", min_value=1, max_value=100, value=draft.get("Age"),
+                    step=1, key=f"{key_prefix}_age",
+                )
+            with demographics[1]:
+                sexes = ["Female", "Male"]
+                sex = st.selectbox(
+                    "Sex", sexes, index=sexes.index(draft["Gender"]) if draft.get("Gender") else None,
+                    key=f"{key_prefix}_sex",
+                )
+            required = {"Age (years)": age, "Sex": sex}
+            values = {**identities, "Age": age, "Gender": sex}
+        else:
+            fields = WHITE_CELL_FIELDS if step == 1 else RED_CELL_FIELDS
+            values = render_numeric_fields(fields, draft, key_prefix)
+            required = {label: values[key] for key, label, *_ in fields}
+
+        actions = st.columns(2)
+        with actions[0]:
+            back = step > 0 and st.form_submit_button("Back", width="stretch")
+        with actions[1]:
+            advance = st.form_submit_button("Next", type="primary", width="stretch")
+
+    if back or advance:
+        draft.update(values)
+        missing = [label for label, value in required.items() if value is None]
+        if advance and missing:
+            st.error("Enter the remaining fields: " + ", ".join(missing))
+            return
+        st.session_state.step += 1 if advance else -1
+        st.rerun()
+
+
+def render_review(draft: dict) -> None:
+    patient, cbc = case_rows(draft, st.session_state.case_preset)
+    snapshot = (
+        ("Platelets", f'{draft["Total Platelet Count(/cumm)"]:,}', "cells/µL"),
+        ("White blood cells", f'{draft["Total WBC count(/cumm)"]:,}', "cells/µL"),
+        ("Hematocrit", f'{draft["HCT(%)"]:.2f}'.rstrip("0").rstrip("."), "%"),
+    )
+    cards = "".join(
+        f'<div class="vital-card"><div class="vital-label">{label}</div>'
+        f'<div class="vital-val">{value}</div><div class="vital-label">{unit}</div></div>'
+        for label, value, unit in snapshot
+    )
+    st.markdown(f'<div class="vital-grid">{cards}</div>', unsafe_allow_html=True)
+
+    details, measurements = st.columns([0.8, 1.2], gap="large")
+    with details:
+        st.markdown("**Patient details**")
+        display_rows(patient)
+        threshold = st.session_state.threshold
+        st.caption(f"Decision threshold {threshold:.0%}")
+        with st.expander("Advanced settings"):
+            threshold = st.slider(
+                "Decision threshold (%)", min_value=15, max_value=80, step=5,
+                value=round(threshold * 100), key="review_threshold",
+                help="Scores at or above the selected threshold enter the higher screening category.",
+            ) / 100
+        st.session_state.threshold = threshold
+
+    with measurements:
+        st.markdown("**Submitted CBC values**")
+        display_rows(cbc)
+
+    back, submit = st.columns(2)
+    with back:
+        if st.button("Back", width="stretch"):
+            st.session_state.step -= 1
+            st.rerun()
+    with submit:
+        if st.button("Initiate Dengue Bio-Screen", type="primary", width="stretch"):
+            st.session_state.screening = {
+                "input_df": pd.DataFrame([draft], columns=FEATURE_ORDER),
+                "patient": patient,
+                "cbc": cbc,
+                "threshold": threshold,
+                "screened_at": datetime.now().astimezone(),
+            }
+            st.session_state.view = "scanning"
+            st.rerun()
+
+
+def render_result(screening: dict) -> None:
+    threshold = screening["threshold"]
+    score = screening["score"]
+    elevated = score >= threshold
+    outcome = "High screening score" if elevated else "Low screening score"
+    accent = "#E11D48" if elevated else "#0F9D8A"
+    result_class = "pos" if elevated else "neg"
+    st.markdown(
+        f"""
+        <div class="res-{result_class}">
+          <div class="res-tier" style="color:{accent};">{outcome} · Threshold {threshold:.0%}</div>
+          <div class="res-score">{score:.1%} model score</div>
+          <div class="risk-track"><div class="risk-fill-{result_class}" style="width:{score:.1%};"></div></div>
+          <div style="font-size:0.95rem; color:#0B2545;">{SCREENING_NOTICE}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    details, measurements = st.columns(2, gap="large")
+    with details:
+        st.markdown("**Patient details**")
+        display_rows(screening["patient"])
+        importance = get_feature_importances(load_best_model(), screening["input_df"])
+        if importance is not None:
+            st.markdown("**Model-wide feature importance**")
+            st.bar_chart(importance.set_index("Parameter"), color="#0D6E9E", height=250)
+    with measurements:
+        st.markdown("**Submitted CBC values**")
+        display_rows(screening["cbc"])
+
+    stamp = screening["screened_at"]
+    download, edit, new = st.columns(3)
+    with download:
+        st.download_button(
+            "Download Screening Report (PDF)",
+            data=lambda: build_pdf_report(
+                screening["patient"], screening["cbc"], score, threshold,
+                outcome, stamp, SCREENING_NOTICE,
+            ),
+            file_name=f"dengue_screening_{stamp:%Y%m%d_%H%M%S}.pdf",
+            mime="application/pdf", on_click="ignore", type="primary", width="stretch",
+        )
+    with edit:
+        if st.button("Edit inputs", width="stretch"):
+            st.session_state.pop("screening")
+            st.session_state.view = "form"
+            st.rerun()
+    with new:
+        if st.button("New screening", width="stretch"):
+            reset_case()
+            st.rerun()
+
+
+st.set_page_config(page_title="Dengue Bio-Screening", layout="wide")
 st.markdown(APP_CSS, unsafe_allow_html=True)
 st.markdown(HERO_HTML, unsafe_allow_html=True)
 st.markdown(
-    '<div class="notice-strip"><b>Clinical Notice:</b> Screening support only. '
-    "Designed for rapid CBC triage and <b>does not replace</b> confirmatory testing "
-    "(NS1 antigen, IgM/IgG serology, or RT-PCR) or physician judgment.</div>",
+    f'<div class="notice-strip"><b>Screening notice</b> · {SCREENING_NOTICE}</div>',
     unsafe_allow_html=True,
 )
 
-model = load_best_model()
+if "draft" not in st.session_state:
+    reset_case()
 
-if "view" not in st.session_state:
-    st.session_state["view"] = "form"
-if "last_input_df" not in st.session_state:
-    st.session_state["last_input_df"] = None
-if "last_threshold" not in st.session_state:
-    st.session_state["last_threshold"] = DEFAULT_THRESHOLD
-
-# ---------------- VIEW 1: MAIN INPUT SCREEN ----------------
-if st.session_state["view"] == "form":
-    left_col, right_col = st.columns([1.25, 0.95], gap="large")
-
-    with left_col:
-        c_top1, c_top2 = st.columns([1.15, 1.0])
-        with c_top1:
-            preset_choice = st.selectbox("Patient Case Preset", list(PRESETS.keys()))
-        with c_top2:
-            threshold = st.slider(
-                "Decision Threshold (Lower = Higher Recall)",
-                min_value=0.15,
-                max_value=0.80,
-                value=DEFAULT_THRESHOLD,
-                step=0.05,
-            )
-
-        defaults = PRESETS[preset_choice]
-
-        st.markdown('<span class="sec-pill">1. Patient &amp; Core CBC Markers</span>', unsafe_allow_html=True)
-        p1, p2, p3, p4 = st.columns(4)
-        with p1:
-            gender = st.selectbox("Sex", ["Female", "Male"], index=0 if defaults["Gender"] == "Female" else 1)
-        with p2:
-            age = st.number_input("Age (yrs)", min_value=1, max_value=100, value=int(defaults["Age"]), step=1)
-        with p3:
-            platelets = st.number_input(
-                "Platelets (/cumm)",
-                min_value=10000,
-                max_value=600000,
-                value=int(defaults["Total Platelet Count(/cumm)"]),
-                step=1000,
-            )
-        with p4:
-            wbc = st.number_input(
-                "WBC (/cumm)",
-                min_value=1000,
-                max_value=30000,
-                value=int(defaults["Total WBC count(/cumm)"]),
-                step=100,
-            )
-
-        st.markdown('<span class="sec-pill">2. Hemoglobin &amp; Differential Counts</span>', unsafe_allow_html=True)
-        r1, r2, r3 = st.columns(3)
-        with r1:
-            hb = st.number_input("Hemoglobin (g/dL)", min_value=5.0, max_value=22.0, value=float(defaults["Hemoglobin(g/dl)"]), step=0.1)
-            hct = st.number_input("HCT (%)", min_value=15.0, max_value=65.0, value=float(defaults["HCT(%)"]), step=0.1)
-            rbc = st.number_input("RBC (×10⁶/µL)", min_value=1, max_value=10, value=int(defaults["RBC"]), step=1)
-        with r2:
-            neut = st.number_input("Neutrophils (%)", min_value=0, max_value=100, value=int(defaults["Neutrophils(%)"]), step=1)
-            lymph = st.number_input("Lymphocytes (%)", min_value=0, max_value=100, value=int(defaults["Lymphocytes(%)"]), step=1)
-            mono = st.number_input("Monocytes (%)", min_value=0, max_value=40, value=int(defaults["Monocytes(%)"]), step=1)
-        with r3:
-            eos = st.number_input("Eosinophils (%)", min_value=0, max_value=40, value=int(defaults["Eosinophils(%)"]), step=1)
-            mcv = st.number_input("MCV (fL)", min_value=50.0, max_value=120.0, value=float(defaults["MCV(fl)"]), step=0.1)
-            mch = st.number_input("MCH (pg)", min_value=15.0, max_value=45.0, value=float(defaults["MCH(pg)"]), step=0.1)
-
-        with st.expander("3. Red Cell & Platelet Indices (MCHC, RDW-CV, MPV, PDW, PCT)", expanded=False):
-            e1, e2, e3 = st.columns(3)
-            with e1:
-                mchc = st.number_input("MCHC (g/dL)", min_value=20.0, max_value=42.0, value=float(defaults["MCHC(g/dl)"]), step=0.1)
-                rdw = st.number_input("RDW-CV (%)", min_value=8.0, max_value=30.0, value=float(defaults["RDW-CV(%)"]), step=0.1)
-            with e2:
-                mpv = st.number_input("MPV (fL)", min_value=4.0, max_value=18.0, value=float(defaults["MPV(fl)"]), step=0.1)
-                pdw = st.number_input("PDW (%)", min_value=5.0, max_value=25.0, value=float(defaults["PDW(%)"]), step=0.1)
-            with e3:
-                pct = st.number_input("PCT (%)", min_value=0.00001, max_value=1.50, value=float(defaults["PCT(%)"]), step=0.01, format="%.4f")
-
-    with right_col:
-        st.markdown('<span class="sec-pill">Live CBC Snapshot</span>', unsafe_allow_html=True)
-        st.markdown("<div style='font-size:0.8rem; color:#4A6B82; margin-bottom:10px;'>Active Engine: Tuned AdaBoost</div>", unsafe_allow_html=True)
-
-        plt_warn = platelets < 150000
-        wbc_warn = wbc < 4000 or wbc > 11000
-        hct_warn = hct > 48.0
-
-        plt_msg = "↓ Thrombocytopenia" if platelets < 100000 else ("↓ Borderline Low" if plt_warn else "Normal Range")
-        wbc_msg = "↓ Leukopenia" if wbc < 4000 else ("↑ Elevated" if wbc > 11000 else "Normal Range")
-        hct_msg = "↑ Hemoconcentration" if hct_warn else "Normal Range"
-
-        st.markdown(
-            f"""
-            <div class="vital-grid">
-              <div class="vital-card">
-                <div class="vital-label">Platelets</div>
-                <div class="vital-val">{platelets:,}</div>
-                <div class="{'vital-tag-warn' if plt_warn else 'vital-tag-ok'}">{plt_msg}</div>
-              </div>
-              <div class="vital-card">
-                <div class="vital-label">WBC Count</div>
-                <div class="vital-val">{wbc:,}</div>
-                <div class="{'vital-tag-warn' if wbc_warn else 'vital-tag-ok'}">{wbc_msg}</div>
-              </div>
-              <div class="vital-card">
-                <div class="vital-label">Hematocrit</div>
-                <div class="vital-val">{hct:.1f}%</div>
-                <div class="{'vital-tag-warn' if hct_warn else 'vital-tag-ok'}">{hct_msg}</div>
-              </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        st.markdown(
-            """
-            <div style="background:#FFFFFF; border:1px solid #C7E2F4; border-radius:12px; padding:16px 18px; margin-bottom:14px;">
-              <div style="font-weight:700; color:#0B3B60; margin-bottom:6px;">Ready for Screening</div>
-              <div style="font-size:0.9rem; color:#33546D;">
-                Verify patient values on the left, then click <b>Initiate Dengue Bio-Screen</b> to run the 18-feature diagnostic scan.
-              </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        if st.button("Initiate Dengue Bio-Screen", type="primary", use_container_width=True):
-            st.session_state["last_input_df"] = pd.DataFrame(
-                [
-                    {
-                        "Gender": gender,
-                        "Age": age,
-                        "Hemoglobin(g/dl)": hb,
-                        "Neutrophils(%)": neut,
-                        "Lymphocytes(%)": lymph,
-                        "Monocytes(%)": mono,
-                        "Eosinophils(%)": eos,
-                        "RBC": rbc,
-                        "HCT(%)": hct,
-                        "MCV(fl)": mcv,
-                        "MCH(pg)": mch,
-                        "MCHC(g/dl)": mchc,
-                        "RDW-CV(%)": rdw,
-                        "Total Platelet Count(/cumm)": platelets,
-                        "MPV(fl)": mpv,
-                        "PDW(%)": pdw,
-                        "PCT(%)": pct,
-                        "Total WBC count(/cumm)": wbc,
-                    }
-                ],
-                columns=FEATURE_ORDER,
-            )
-            st.session_state["last_threshold"] = threshold
-            st.session_state["view"] = "scanning"
-            st.rerun()
-
-# ---------------- VIEW 2: FULL-PAGE 1-SECOND SCAN ANIMATION ----------------
-elif st.session_state["view"] == "scanning":
-    st.markdown(FULLPAGE_SCAN_HTML, unsafe_allow_html=True)
-    time.sleep(1.0)
-    st.session_state["view"] = "result"
-    st.rerun()
-
-# ---------------- VIEW 3: FULL-PAGE RESULT + DOWNLOAD + BACK ----------------
-elif st.session_state["view"] == "result":
-    input_df = st.session_state["last_input_df"]
-    threshold = st.session_state["last_threshold"]
-
-    risk_prob = float(model.predict_proba(input_df)[0, 1])
-    risk_pct = risk_prob * 100.0
-    is_positive = risk_prob >= threshold
-
-    if is_positive:
-        st.markdown(
-            f"""
-            <div class="res-pos">
-              <div class="res-tier" style="color:#E11D48;">High Screening Risk (&ge; {threshold*100:.0f}% threshold)</div>
-              <div class="res-score">{risk_pct:.1f}% Dengue Risk</div>
-              <div class="risk-track"><div class="risk-fill-pos" style="width:{min(risk_pct,100):.1f}%;"></div></div>
-              <div style="font-size:0.95rem; color:#0B2545;">
-                <b>Clinical Recommendation:</b> Refer patient immediately for confirmatory dengue testing
-                (<b>NS1 antigen</b>, <b>IgM/IgG serology</b>, or <b>RT-PCR</b>) and clinical monitoring.
-              </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+if st.session_state.view == "form":
+    step = st.session_state.step
+    st.progress((step + 1) / len(STEPS), text=f"Step {step + 1} of {len(STEPS)}")
+    st.subheader(STEPS[step])
+    if st.session_state.case_preset == MANUAL_ENTRY:
+        st.caption("Fields start with sample values. Use the patient's own values for patient screening.")
+    if step < len(STEPS) - 1:
+        render_input_step(step, st.session_state.draft)
     else:
-        st.markdown(
-            f"""
-            <div class="res-neg">
-              <div class="res-tier" style="color:#0F9D8A;">Low Screening Risk (&lt; {threshold*100:.0f}% threshold)</div>
-              <div class="res-score" style="color:#0F9D8A;">{risk_pct:.1f}% Dengue Risk</div>
-              <div class="risk-track"><div class="risk-fill-neg" style="width:{min(risk_pct,100):.1f}%;"></div></div>
-              <div style="font-size:0.95rem; color:#0B2545;">
-                <b>Clinical Recommendation:</b> Low immediate CBC risk profile. Continue symptomatic observation
-                and repeat CBC within 24–48 hours if high fever persists.
-              </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        render_review(st.session_state.draft)
+elif st.session_state.view == "scanning":
+    st.markdown(FULLPAGE_SCAN_HTML, unsafe_allow_html=True)
+    screening = st.session_state.screening
+    screening["score"] = float(load_best_model().predict_proba(screening["input_df"])[0, 1])
+    time.sleep(1)
+    st.session_state.view = "result"
+    st.rerun()
+else:
+    render_result(st.session_state.screening)
 
-    res_left, res_right = st.columns([1.0, 1.0], gap="large")
-    with res_left:
-        imp_df = get_feature_importances(model, input_df)
-        if imp_df is not None:
-            st.markdown("<div style='font-weight:700; color:#0B3B60; margin-bottom:6px;'>Key Hematological Drivers</div>", unsafe_allow_html=True)
-            st.bar_chart(imp_df.set_index("Parameter"), color="#0D6E9E", height=250)
-
-    with res_right:
-        st.markdown("<div style='font-weight:700; color:#0B3B60; margin-bottom:6px;'>Patient CBC Profile Summary</div>", unsafe_allow_html=True)
-        summary_df = input_df.T.rename(columns={0: "Entered Value"})
-        summary_df["Entered Value"] = summary_df["Entered Value"].astype(str)
-        st.dataframe(summary_df, height=250, use_container_width=True)
-
-    # Action buttons: Download Report & Back to Main Menu
-    report_html = build_html_report(input_df, risk_pct, threshold, is_positive)
-    btn_col1, btn_col2 = st.columns(2, gap="medium")
-    with btn_col1:
-        st.download_button(
-            label="Download Screening Report (.html)",
-            data=report_html,
-            file_name=f"dengue_screening_{datetime.now().strftime('%Y%m%d_%H%M')}.html",
-            mime="text/html",
-            use_container_width=True,
-        )
-    with btn_col2:
-        if st.button("Back to Main Menu", type="secondary", use_container_width=True):
-            st.session_state["view"] = "form"
-            st.rerun()
