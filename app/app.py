@@ -13,11 +13,10 @@ import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
-from sklearn.ensemble import GradientBoostingClassifier
-from sklearn.pipeline import Pipeline
 
-from config import MODEL_DIR, SEED
-from preprocess import build_preprocessor, clean, load_data, split_data
+from config import MODEL_DIR
+
+DEFAULT_THRESHOLD = 0.50
 
 FEATURE_ORDER = [
     "Gender",
@@ -445,45 +444,21 @@ FULLPAGE_SCAN_HTML = """
     </svg>
   </div>
   <div class="fullscan-title">Scanning CBC Hematological Profile &amp; Viral Signature...</div>
-  <div class="fullscan-sub">Evaluating 18 blood markers with Gradient Boosting Classifier</div>
+  <div class="fullscan-sub">Evaluating 18 blood markers with tuned AdaBoost</div>
 </div>
 """
 
 
 @st.cache_resource
 def load_best_model():
-    """Load final_model.joblib if exported; otherwise fit benchmark-best Gradient Boosting pipeline."""
-    final_model_path = MODEL_DIR / "final_model.joblib"
-    if final_model_path.exists():
-        return joblib.load(final_model_path), f"Active Engine: {final_model_path.name} (Team Export)"
-
-    df = clean(load_data())
-    X_train, _, y_train, _ = split_data(df)
-    best_pipe = Pipeline(
-        steps=[
-            ("preprocessor", build_preprocessor()),
-            (
-                "model",
-                GradientBoostingClassifier(
-                    learning_rate=0.05,
-                    n_estimators=150,
-                    max_depth=2,
-                    random_state=SEED,
-                ),
-            ),
-        ]
-    )
-    best_pipe.fit(X_train, y_train)
-    return (
-        best_pipe,
-        "Active Engine: Gradient Boosting (5-Fold CV Recall: 96.9% | CV ROC-AUC: 0.677)",
-    )
+    """Load the tuned AdaBoost pipeline selected in the team's final evaluation."""
+    return joblib.load(MODEL_DIR / "adaboost_tuned.joblib")
 
 
 def get_feature_importances(pipeline_obj, input_row: pd.DataFrame) -> pd.DataFrame | None:
     """Extract top model feature importances."""
     estimator = pipeline_obj.steps[-1][1] if hasattr(pipeline_obj, "steps") else pipeline_obj
-    preprocessor = pipeline_obj.named_steps.get("preprocessor") if hasattr(pipeline_obj, "named_steps") else None
+    preprocessor = pipeline_obj[:-1] if hasattr(pipeline_obj, "steps") and len(pipeline_obj.steps) > 1 else None
 
     if preprocessor is not None and hasattr(preprocessor, "get_feature_names_out"):
         names = [n.split("__", 1)[-1] for n in preprocessor.get_feature_names_out()]
@@ -550,14 +525,14 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-model, model_status = load_best_model()
+model = load_best_model()
 
 if "view" not in st.session_state:
     st.session_state["view"] = "form"
 if "last_input_df" not in st.session_state:
     st.session_state["last_input_df"] = None
 if "last_threshold" not in st.session_state:
-    st.session_state["last_threshold"] = 0.40
+    st.session_state["last_threshold"] = DEFAULT_THRESHOLD
 
 # ---------------- VIEW 1: MAIN INPUT SCREEN ----------------
 if st.session_state["view"] == "form":
@@ -572,7 +547,7 @@ if st.session_state["view"] == "form":
                 "Decision Threshold (Lower = Higher Recall)",
                 min_value=0.15,
                 max_value=0.80,
-                value=0.40,
+                value=DEFAULT_THRESHOLD,
                 step=0.05,
             )
 
@@ -629,7 +604,7 @@ if st.session_state["view"] == "form":
 
     with right_col:
         st.markdown('<span class="sec-pill">Live CBC Snapshot</span>', unsafe_allow_html=True)
-        st.markdown(f"<div style='font-size:0.8rem; color:#4A6B82; margin-bottom:10px;'>{model_status}</div>", unsafe_allow_html=True)
+        st.markdown("<div style='font-size:0.8rem; color:#4A6B82; margin-bottom:10px;'>Active Engine: Tuned AdaBoost</div>", unsafe_allow_html=True)
 
         plt_warn = platelets < 150000
         wbc_warn = wbc < 4000 or wbc > 11000
