@@ -4,7 +4,8 @@ scikit-learn
 matplotlib
 seaborn
 joblib
-streamlit
+streamlit>=1.67
+reportlab>=4.4
 imbalanced-learn
 jupyter
 tensorflow
